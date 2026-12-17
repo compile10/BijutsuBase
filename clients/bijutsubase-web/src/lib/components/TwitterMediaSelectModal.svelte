@@ -28,6 +28,12 @@
 	// Everything starts selected; most multi-image posts are a set the user wants whole
 	let selectedIndexes = $derived(new SvelteSet(allIndexes));
 
+	$effect(() => {
+		if (isOpen) {
+			selectedIndexes = new SvelteSet(allIndexes);
+		}
+	});
+
 	const allSelected = $derived(post !== null && selectedIndexes.size === allIndexes.length);
 
 	// A tile is never taller than the modal's body (90svh panel minus header, footer and
@@ -85,7 +91,11 @@
 
 	{#if post}
 		<div class="overflow-y-auto p-6">
-			<div class="grid grid-cols-2 place-items-center gap-3">
+			<div
+				class="grid {post.media.length === 1
+					? 'grid-cols-1'
+					: 'grid-cols-2'} place-items-center gap-3"
+			>
 				{#each post.media as media (media.index)}
 					{@const isSelected = selectedIndexes.has(media.index)}
 					{@const aspectRatio = getAspectRatio(media)}
@@ -142,7 +152,7 @@
 		</div>
 
 		<div
-			class="flex shrink-0 items-center justify-between gap-3 border-t border-gray-200 p-6 dark:border-gray-700"
+			class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-gray-200 p-4 sm:p-6 dark:border-gray-700"
 		>
 			<button
 				onclick={toggleAll}
@@ -151,18 +161,18 @@
 			>
 				{allSelected ? 'Deselect all' : 'Select all'}
 			</button>
-			<div class="flex gap-3">
+			<div class="ml-auto flex flex-wrap justify-end gap-2 sm:gap-3">
 				<button
 					onclick={handleClose}
 					disabled={isSubmitting}
-					class="rounded-lg border border-gray-300 bg-white px-6 py-2 font-semibold text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600"
+					class="rounded-lg border border-gray-300 bg-white px-4 py-2 font-semibold text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:opacity-50 sm:px-6 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600"
 				>
 					Cancel
 				</button>
 				<button
 					onclick={handleConfirm}
 					disabled={selectedIndexes.size === 0 || isSubmitting}
-					class="rounded-lg bg-primary-600 px-6 py-2 font-semibold text-white hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-primary-500 dark:hover:bg-primary-600"
+					class="rounded-lg bg-primary-600 px-4 py-2 font-semibold text-white hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 sm:px-6 dark:bg-primary-500 dark:hover:bg-primary-600"
 				>
 					{isSubmitting ? 'Uploading...' : `Upload ${selectedIndexes.size}`}
 				</button>

@@ -7,6 +7,7 @@ import httpx
 from sources.twitter.post_resolver import (
     TwitterApiError,
     TwitterPostUnavailableError,
+    _syndication_token,
     get_twitter_post_id,
     resolve_twitter_post,
     to_twimg_size_url,
@@ -100,6 +101,25 @@ class ToTwimgSizeUrlTests(unittest.TestCase):
 
         self.assertEqual(to_twimg_size_url(url, "orig"), url)
 
+    def test_leaves_trailing_dot_without_extension_unchanged(self) -> None:
+        url = "https://pbs.twimg.com/media/ABC."
+
+        self.assertEqual(to_twimg_size_url(url, "orig"), url)
+
+
+class SyndicationTokenTests(unittest.TestCase):
+    def test_matches_js_embed_widget_token_vectors(self) -> None:
+        vectors = {
+            "0": "",
+            "20": "6dq1a2xwd93",
+            "1231446342578397184": "2zgpat1sot6",
+            "2104039423411466439": "53m193ezyyf",
+        }
+
+        for post_id, expected in vectors.items():
+            with self.subTest(post_id=post_id):
+                self.assertEqual(_syndication_token(post_id), expected)
+
 
 class ResolveTwitterPostTests(unittest.IsolatedAsyncioTestCase):
     async def _resolve(self, payload: dict | None, status_code: int = 200):
@@ -178,7 +198,7 @@ class ResolveTwitterPostTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_rejects_malformed_media_metadata(self) -> None:
-        for media_details in ("oops", ["oops"], {"type": "photo"}):
+        for media_details in ("oops", ["oops"], {"type": "photo"}, "", 0, False, {}):
             with self.subTest(media_details=media_details):
                 with self.assertRaisesRegex(TwitterApiError, "invalid media metadata"):
                     await self._resolve(
@@ -186,6 +206,76 @@ class ResolveTwitterPostTests(unittest.IsolatedAsyncioTestCase):
                             "__typename": "Tweet",
                             "user": {"screen_name": "a"},
                             "mediaDetails": media_details,
+                        }
+                    )
+
+    async def test_skips_unhashable_media_type_and_invalid_urls_and_dimensions(self) -> None:
+        post = await self._resolve(
+            {
+                "__typename": "Tweet",
+                "user": {"screen_name": "a"},
+                "mediaDetails": [
+                    {
+                        "type": [],
+                        "media_url_https": "https://pbs.twimg.com/media/UNHASHABLE.jpg",
+                    },
+                    {
+                        "type": "photo",
+                        "media_url_https": "data:image/png;base64,AAAA",
+                    },
+                    {
+                        "type": "photo",
+                        "media_url_https": "",
+                    },
+                    {
+                        "type": "video",
+                        "media_url_https": "https://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/VID.jpg",
+                        "original_info": {"width": True, "height": -100},
+                        "video_info": {
+                            "variants": [
+                                {
+                                    "bitrate": 10000000,
+                                    "content_type": "video/mp4",
+                                    "url": "",
+                                },
+                                {
+                                    "bitrate": 9000000,
+                                    "content_type": "video/mp4",
+                                    "url": "javascript:alert(1)",
+                                },
+                                {
+                                    "bitrate": 2176000,
+                                    "content_type": "video/mp4",
+                                    "url": "https://video.twimg.com/720.mp4",
+                                },
+                            ]
+                        },
+                    },
+                ],
+            }
+        )
+
+        self.assertEqual(len(post.media), 1)
+        self.assertEqual(post.media[0].index, 4)
+        self.assertEqual(post.media[0].url, "https://video.twimg.com/720.mp4")
+        self.assertIsNone(post.media[0].width)
+        self.assertIsNone(post.media[0].height)
+
+    async def test_rejects_non_string_user_or_text_fields(self) -> None:
+        cases = [
+            {"user": {"screen_name": 123}, "text": "ok"},
+            {"user": {"screen_name": "a", "name": {"nested": True}}, "text": "ok"},
+            {"user": {"screen_name": "a"}, "text": ["not", "a", "string"]},
+        ]
+
+        for fields in cases:
+            with self.subTest(fields=fields):
+                with self.assertRaisesRegex(TwitterApiError, "invalid metadata"):
+                    await self._resolve(
+                        {
+                            "__typename": "Tweet",
+                            "mediaDetails": [_photo("AAA")],
+                            **fields,
                         }
                     )
 
@@ -228,6 +318,12 @@ class ResolveTwitterPostTests(unittest.IsolatedAsyncioTestCase):
     async def test_reports_rate_limit_as_upstream_error(self) -> None:
         with self.assertRaisesRegex(TwitterApiError, "rate limiting"):
             await self._resolve(None, status_code=429)
+
+    async def test_reports_unexpected_4xx_as_upstream_error(self) -> None:
+        for status_code in (400, 401, 403, 408):
+            with self.subTest(status_code=status_code):
+                with self.assertRaisesRegex(TwitterApiError, f"returned {status_code}"):
+                    await self._resolve(None, status_code=status_code)
 
     async def test_rejects_missing_post(self) -> None:
         with self.assertRaisesRegex(TwitterPostUnavailableError, "not found.*protected account"):

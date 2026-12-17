@@ -559,12 +559,16 @@ export async function resolveTwitterPost(url: string): Promise<TwitterPost> {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
 		credentials: 'include',
-		body: JSON.stringify({ url })
+		body: JSON.stringify({ url: url.trim() })
 	});
 
 	if (!response.ok) {
-		const error = await response.json().catch(() => ({ detail: response.statusText }));
-		throw new APIError(response, error.detail || 'Failed to resolve post');
+		const error = await response.json().catch(() => null);
+		const detail =
+			typeof error?.detail === 'string' && error.detail
+				? error.detail
+				: response.statusText || 'Failed to resolve post';
+		throw new APIError(response, detail);
 	}
 
 	return response.json();

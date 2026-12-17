@@ -61,6 +61,28 @@ def get_twitter_post_id(url: str) -> str | None:
     return match.group(1)
 
 
+def _is_http_url(value: Any) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    parsed = urlparse(value)
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def _carry_base36(digits: list[int]) -> None:
+    for index in range(len(digits) - 1, -1, -1):
+        digits[index] += 1
+        if digits[index] < 36:
+            return
+        digits[index] = 0
+    digits.insert(0, 1)
+
+
 def to_twimg_size_url(media_url: str, size: str) -> str:
     """Rewrite a pbs.twimg.com image URL to request a specific named size.
 
@@ -86,7 +108,7 @@ def to_twimg_size_url(media_url: str, size: str) -> str:
         filename = stem
         image_format = image_format or extension
 
-    if image_format is None:
+    if not image_format:
         return media_url
 
     new_query = urlencode({"format": image_format, "name": size})
@@ -96,25 +118,34 @@ def to_twimg_size_url(media_url: str, size: str) -> str:
 def _syndication_token(post_id: str) -> str:
     """Port of the embed widget token: ((id / 1e15) * PI).toString(36) without 0s and dots.
 
-    The endpoint does not currently validate it, but the embed widget always
-    sends one, so we do too.
+    Matches V8's Number.prototype.toString(36) half-ulp stopping and rounding.
     """
     value = (int(post_id) / 1e15) * math.pi
     integer_part = int(value)
     fraction = value - integer_part
+    delta = max(0.5 * (math.nextafter(value, math.inf) - value), math.ulp(0.0))
 
-    digits = ""
-    while integer_part:
-        integer_part, remainder = divmod(integer_part, 36)
-        digits = _BASE36_DIGITS[remainder] + digits
+    digits: list[int] = []
+    if integer_part == 0:
+        digits.append(0)
+    else:
+        while integer_part:
+            integer_part, remainder = divmod(integer_part, 36)
+            digits.append(remainder)
+        digits.reverse()
 
-    for _ in range(11):
+    while fraction > 0.0 and fraction >= delta:
         fraction *= 36
+        delta *= 36
         digit = int(fraction)
-        digits += _BASE36_DIGITS[digit]
         fraction -= digit
+        if (fraction > 0.5 or (fraction == 0.5 and (digit & 1))) and fraction + delta > 1.0:
+            digits.append(digit)
+            _carry_base36(digits)
+            break
+        digits.append(digit)
 
-    return digits.replace("0", "")
+    return "".join(_BASE36_DIGITS[digit] for digit in digits if digit != 0)
 
 
 def _best_video_url(media: dict[str, Any]) -> str | None:
@@ -128,14 +159,18 @@ def _best_video_url(media: dict[str, Any]) -> str | None:
         for variant in variants
         if isinstance(variant, dict)
         and variant.get("content_type") == "video/mp4"
-        and isinstance(variant.get("url"), str)
+        and _is_http_url(variant.get("url"))
     ]
     if not mp4_variants:
         return None
 
     best = max(
         mp4_variants,
-        key=lambda variant: variant["bitrate"] if isinstance(variant.get("bitrate"), int) else 0,
+        key=lambda variant: (
+            variant["bitrate"]
+            if isinstance(variant.get("bitrate"), int) and not isinstance(variant.get("bitrate"), bool)
+            else 0
+        ),
     )
     return best["url"]
 
@@ -145,7 +180,7 @@ def _parse_media(media_details: list[dict[str, Any]]) -> list[TwitterMedia]:
     for index, media in enumerate(media_details, start=1):
         media_type = media.get("type")
         preview_url = media.get("media_url_https")
-        if not isinstance(preview_url, str):
+        if not isinstance(media_type, str) or not _is_http_url(preview_url):
             continue
 
         if media_type == "photo":
@@ -161,16 +196,14 @@ def _parse_media(media_details: list[dict[str, Any]]) -> list[TwitterMedia]:
         original_info = media.get("original_info")
         if not isinstance(original_info, dict):
             original_info = {}
-        width = original_info.get("width")
-        height = original_info.get("height")
         media_items.append(
             TwitterMedia(
                 index=index,
                 type=media_type,
                 url=download_url,
                 thumbnail_url=to_twimg_size_url(preview_url, "small"),
-                width=width if isinstance(width, int) else None,
-                height=height if isinstance(height, int) else None,
+                width=_positive_int(original_info.get("width")),
+                height=_positive_int(original_info.get("height")),
             )
         )
 
@@ -215,10 +248,6 @@ async def resolve_twitter_post(
             f"Twitter is rate limiting requests while resolving post {post_id}; "
             "try again in a few minutes"
         )
-    if 400 <= response.status_code < 500:
-        raise TwitterPostUnavailableError(
-            f"Post {post_id} could not be accessed ({response.status_code})"
-        )
     if response.status_code != 200:
         raise TwitterApiError(
             f"Twitter returned {response.status_code} while resolving post {post_id}"
@@ -236,7 +265,9 @@ async def resolve_twitter_post(
     if post.get("__typename") == "TweetTombstone" or not isinstance(post.get("user"), dict):
         raise TwitterPostUnavailableError(_unavailable_message(post_id, post))
 
-    media_details = post.get("mediaDetails") or []
+    media_details = post.get("mediaDetails")
+    if media_details is None:
+        media_details = []
     if not isinstance(media_details, list) or not all(
         isinstance(media, dict) for media in media_details
     ):
@@ -247,12 +278,22 @@ async def resolve_twitter_post(
         raise TwitterPostUnavailableError(f"Post {post_id} has no downloadable media")
 
     user = post["user"]
-    screen_name = user.get("screen_name") or "i"
+    raw_screen_name = user.get("screen_name")
+    raw_name = user.get("name")
+    raw_text = post.get("text")
+    if (
+        (raw_screen_name is not None and not isinstance(raw_screen_name, str))
+        or (raw_name is not None and not isinstance(raw_name, str))
+        or (raw_text is not None and not isinstance(raw_text, str))
+    ):
+        raise TwitterApiError(f"Twitter returned invalid metadata for post {post_id}")
+
+    screen_name = raw_screen_name or "i"
     return TwitterPost(
         id=post_id,
         url=f"https://x.com/{screen_name}/status/{post_id}",
         author_screen_name=screen_name,
-        author_name=user.get("name") or screen_name,
-        text=post.get("text") or "",
+        author_name=raw_name or screen_name,
+        text=raw_text or "",
         media=media_items,
     )
