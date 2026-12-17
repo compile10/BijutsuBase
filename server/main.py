@@ -16,6 +16,7 @@ from api.pools import router as pools_router
 from api.families import router as families_router
 from api.setup import router as setup_router
 from api.api_keys import router as api_keys_router
+from api.twitter import router as twitter_router
 from auth import fastapi_users, auth_backend, UserRead, UserCreate, UserUpdate
 from models.user import User  # noqa: F401 - Import to register with Alembic
 from models.api_key import ApiKey  # noqa: F401 - Import to register with Alembic
@@ -74,6 +75,7 @@ app.include_router(pools_router, prefix="/api")
 app.include_router(families_router, prefix="/api")
 app.include_router(setup_router, prefix="/api")
 app.include_router(api_keys_router, prefix="/api")
+app.include_router(twitter_router, prefix="/api")
 
 # Register auth routers
 app.include_router(
